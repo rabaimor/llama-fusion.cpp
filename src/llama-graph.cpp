@@ -3262,10 +3262,12 @@ ggml_tensor * llm_graph_context::build_attn_mha(
         ggml_flash_attn_ext_set_n_kv_max(cur, static_cast<int32_t>(n_kv_max));
         ggml_prec_set_acc(cur, GGML_PREC_F32);
 
-        if (!cparams.offload_kqv && n_tokens == 1) {
+        if (!cparams.offload_kqv && n_tokens == 1 && n_kv_max > 0 && model.arch == LLM_ARCH_QWEN4EXP) {
             // qsa-cpu: the cache is in host memory, so a written token attends where the cache lies: copying every
             // layer's whole K and V to the device costs more than reading the kept cells in place; a prompt's batch
             // still runs on the device, one copy serving all its tokens
+            // only Qwen4's sparse attention, its kept cells bounded by n_kv_max: over a dense cache, attention on
+            // the CPU measured 2 to 3 times slower than the copy, so every other model keeps the stock path
             ggml_backend_sched_set_tensor_backend(sched, cur, backend_cpu);
         }
 
