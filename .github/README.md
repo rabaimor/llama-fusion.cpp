@@ -13,17 +13,17 @@ Building, running and everything else that README covers work the same here.
 ## 1. Status, 2026-12-05
 
 - `main` is llama.cpp [b12980](https://github.com/ggml-org/llama.cpp/releases/tag/b12980), commit `a4e5552`, with nothing changed but this README.
-- `wip/cpu-attention` holds the first piece, the first part of section 2; its accuracy check against plain llama.cpp is running.
+- `wip/cpu-attention` holds the first piece, the first part of section 2; its accuracy check on Qwen4 against plain llama.cpp is running.
 - `wip/qwen4-loop`, on top of it, holds a port of a trained loop for Qwen4: clean under the compiler's syntax check, not yet built or run.
 
 ## 2. The road
 
 ### Attention where the cache lies
 
-- With the KV cache in host memory, `-nkvo`, and flash attention on, plain llama.cpp still runs each new token's attention on the GPU, so every layer's K and V, the whole context's worth, are copied over PCIe for that one token.
-- This runs a one-token batch's attention on the CPU, where the cache already is; a prompt's batch still runs on the GPU, where one copy serves all of its tokens.
-- Plain llama.cpp already keeps attention on the CPU this way when flash attention is off.
-- For Qwen4's sparse attention, the indexer that picks which blocks of the cache a token reads stays on the CPU too, and the CPU's flash attention skips the blocks left out, so a new token's attention reads about the same number of cells at any depth.
+- With the KV cache in host memory, `-nkvo`, and flash attention on, plain llama.cpp runs each new token's attention on the GPU, so every layer's K and V, the whole context's worth, are copied over PCIe for that one token.
+- In Qwen4's sparse attention a new token reads only the blocks of the cache its indexer keeps, about the same number of cells at any depth, so this runs a one-token batch's attention and the indexer's reads on the CPU, where the cache already is; a prompt's batch still runs on the GPU, where one copy serves all of its tokens.
+- For dense attention the copy wins: on one machine, attention on the CPU over the whole cache measured 2 to 3 times slower per thousand tokens of context than the copy.
+- As it stands on `wip/cpu-attention`, the change reaches every model's flash attention; limiting it to sparse attention is still open.
 
 ### Looped models
 
