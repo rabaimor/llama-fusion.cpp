@@ -1,6 +1,6 @@
 # llama-fusion.cpp
 
-**An engine built for your model, instead of a model built for your engine.**
+**An engine built for the model, instead of the other way around.**
 
 A fork of [llama.cpp](https://github.com/ggml-org/llama.cpp) that fuses techniques not yet in mainline into one engine: looped models, machines pooled over the network, pipelined speculation, and attention on the CPU for long contexts.
 It is built around specific models and setups, to get the most out of each one.
