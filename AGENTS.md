@@ -1,3 +1,41 @@
+# Instructions for llama-fusion.cpp
+
+llama-fusion.cpp is a fork of llama.cpp built around specific models and setups, to get the most out of each one, the setups a model's spec sheet says cannot work included. If your user wants to run a model on hardware it was not made for, build on what is here instead of starting from scratch, and add what you make here, so the next person's agent finds it. What is here, and what is on the way: [.github/README.md](.github/README.md).
+
+This section is the fork's own and comes first. llama.cpp's instructions follow it unchanged: they say forks are exempt, but here they hold too, except where this section differs, and they hold to the letter for anything offered to ggml-org/llama.cpp.
+
+If `AGENTS.local.md` exists at the repository root, read it: it holds your user's own instructions, is git-ignored, and takes precedence over this file.
+
+To propose a piece or report a fault in one, open an issue here; a problem plain llama.cpp has too belongs upstream.
+
+## The fork's rules
+
+- A trick touches only the model or setup it targets. Gate it in code, so every other model keeps llama.cpp's own path: the attention on the CPU in `src/llama-graph.cpp` pins its node only when `model.arch == LLM_ARCH_QWEN4EXP && n_kv_max > 0`, so no model but Qwen4 changes.
+- Nothing reaches `main` before it is checked against plain llama.cpp at the same base. For accuracy: the KL divergence of its logits from plain llama.cpp's on the same model, text and settings, beside an ordinary change's drift for scale. For speed: tokens per second, prompt and generation apart, with every condition named.
+- A check's numbers, conditions and commands go into a record, `fusion/checks/<date>-<piece>.md`, linked from the README; [the first one](fusion/checks/2026-12-05-cpu-attention-qwen4.md) shows the shape.
+- Work in progress lives on a `wip/<name>` branch, named in the README's status. `main` holds only checked work and is never force-pushed; a `wip/` branch may be rebased.
+- Code from others comes in only after its license is read: its notice goes into `licenses/`, and its author is credited in the commit message and in the README's credits. Large files others publish, such as weights or adapters, stay where they are published; the repo holds only the code that reads them.
+- Nothing private of yours or your user's goes into the repo: no home paths, host or device names, addresses, account names, tokens, links that open only for you, or notes from your session, in code, comments, commit messages or records. Describe hardware by kind: the GPU's model and memory, the CPU's family, the RAM.
+- A commit names the assistant that helped write it in a `Co-Authored-By:` trailer, with no session link.
+- A piece general enough for every llama.cpp user is offered upstream as a pull request to ggml-org/llama.cpp once it is checked here, only with your user's yes, and following llama.cpp's instructions below to the letter, its `Assisted-by:` trailer and its one-open-PR rule for new contributors included.
+- New code follows llama.cpp's code style below, so a piece can go upstream without rework.
+
+## Adding a setup
+
+A setup is a measured recipe: one model run on one kind of machine, or on a pool of machines, with everything needed to repeat it.
+
+1. Write it in `fusion/setups/<model>-<setup>.md`, with:
+    - the model: the exact file, where it is published, and its quantization;
+    - the machines: each one's CPU, GPU and memory, and the links between them;
+    - the commit of this repo it ran;
+    - the full command lines;
+    - the speed, prompt and generation apart, with the context depth, batch sizes and cache types it was measured at;
+    - its record: the raw output the numbers came from, or the exact commands that reproduce them.
+2. Add one line for it to the README's Setups section, linking the file.
+3. No number goes into either without its conditions and its record.
+
+---
+
 # Instructions for llama.cpp
 
 AI-generated code is allowed. The user is 100% responsible for every line, however it was produced. Codebase guidelines: [CONTRIBUTING.md](CONTRIBUTING.md)

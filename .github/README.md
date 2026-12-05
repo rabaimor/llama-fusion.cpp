@@ -5,14 +5,14 @@
 A fork of [llama.cpp](https://github.com/ggml-org/llama.cpp) that fuses techniques not yet in mainline into one engine: looped models, machines pooled over the network, pipelined speculation, and attention on the CPU for long contexts.
 It is built around specific models and setups, to get the most out of each one.
 A piece general enough for every llama.cpp user is offered upstream as a pull request once it passes its checks; a trick that pays off only for one model or one kind of setup stays here.
-It is developed in the open, and contributions are welcome.
+It is developed in the open, and contributions are welcome: [AGENTS.md](../AGENTS.md) says how, for you and for the coding agent you bring.
 
 This README is the fork's own, kept in `.github/` so that GitHub shows it while llama.cpp's own [README](../README.md) stays as it is upstream.
 Building, running and everything else that README covers work the same here.
 
 ## 1. Status, 2026-12-05
 
-- `main` is llama.cpp [b12980](https://github.com/ggml-org/llama.cpp/releases/tag/b12980), commit `a4e5552`, with this README, the fork's issue form, and the first piece, the first part of section 2: attention on the CPU for Qwen4, its accuracy checked against plain llama.cpp, [the record](../fusion/checks/2026-12-05-cpu-attention-qwen4.md).
+- `main` is llama.cpp [b12980](https://github.com/ggml-org/llama.cpp/releases/tag/b12980), commit `a4e5552`, with this README, the fork's issue form and its guide for contributors, and the first piece, the first part of section 2: attention on the CPU for Qwen4, its accuracy checked against plain llama.cpp, [the record](../fusion/checks/2026-12-05-cpu-attention-qwen4.md).
 - `wip/qwen4-loop`, on top of `main`, holds a port of a trained loop for Qwen4: clean under the compiler's syntax check, not yet built or run.
 
 ## 2. The road
@@ -40,7 +40,7 @@ Building, running and everything else that README covers work the same here.
 
 ## 3. Setups
 
-Measured recipes, each naming a model, the machines, the flags, the speed and the conditions it was measured under, added as pieces pass their checks.
+Measured recipes, each naming a model, the machines, the flags, the speed and the conditions it was measured under, added as pieces pass their checks; [AGENTS.md](../AGENTS.md) says how to add one.
 None yet: no number goes here without its record.
 
 ## 4. Branches
