@@ -47,6 +47,7 @@ None yet: no number goes here without its record.
 
 - `main` holds only checked work and is never force-pushed.
 - `wip/*` branches hold work in progress and may be rebased.
+- `keep/*` branches hold what llama.cpp dropped, a model, a format or a kind of hardware, on the last upstream commit that supported it, for as long as someone tends them; none yet.
 - `master` is llama.cpp's own branch, never committed to here, the base for pull requests upstream.
 
 ## 5. Credits

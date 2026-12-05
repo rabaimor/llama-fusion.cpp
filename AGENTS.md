@@ -11,6 +11,7 @@ To propose a piece or report a fault in one, open an issue here; a problem plain
 ## The fork's rules
 
 - A trick touches only the model or setup it targets. Gate it in code, so every other model keeps llama.cpp's own path: the attention on the CPU in `src/llama-graph.cpp` pins its node only when `model.arch == LLM_ARCH_QWEN4EXP && n_kv_max > 0`, so no model but Qwen4 changes.
+- What every setup shares, such as the cache layout, the protocol between pooled machines or the scheduler, takes a switch wherever one can keep both behaviors; where none can, `main` keeps what serves most setups, and the other setup gets a branch of its own, named for it.
 - Nothing reaches `main` before it is checked against plain llama.cpp at the same base. For accuracy: the KL divergence of its logits from plain llama.cpp's on the same model, text and settings, beside an ordinary change's drift for scale. For speed: tokens per second, prompt and generation apart, with every condition named.
 - A check's numbers, conditions and commands go into a record, `fusion/checks/<date>-<piece>.md`, linked from the README; [the first one](fusion/checks/2026-12-05-cpu-attention-qwen4.md) shows the shape.
 - Work in progress lives on a `wip/<name>` branch, named in the README's status. `main` holds only checked work and is never force-pushed; a `wip/` branch may be rebased.
@@ -19,6 +20,12 @@ To propose a piece or report a fault in one, open an issue here; a problem plain
 - A commit names the assistant that helped write it in a `Co-Authored-By:` trailer, with no session link.
 - A piece general enough for every llama.cpp user is offered upstream as a pull request to ggml-org/llama.cpp once it is checked here, only with your user's yes, and following llama.cpp's instructions below to the letter, its `Assisted-by:` trailer and its one-open-PR rule for new contributors included.
 - New code follows llama.cpp's code style below, so a piece can go upstream without rework.
+
+## Keeping what llama.cpp drops
+
+When llama.cpp drops support for a model, a quantization format or a kind of hardware, this fork keeps a long-lived branch on the last upstream commit that supported it, named for what it keeps: `keep/<what>`. It is open to anyone who wants to keep improving it, fixes from `main` are carried back to it where they apply, and like `main` it is never force-pushed. It lives as long as someone tends it.
+
+The reason: nobody should be forced into a compromise because upstream moved on. With everything that targets a model or a machine in one place, what is technically possible stays possible, on old hardware as much as in old software.
 
 ## Adding a setup
 
