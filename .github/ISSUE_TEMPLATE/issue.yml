@@ -1,0 +1,25 @@
+name: Issue
+description: A fault in one of this fork's own pieces, an idea for one, or a question about them.
+body:
+  - type: markdown
+    attributes:
+      value: >
+        This fork adds its own pieces to llama.cpp, listed in the README.
+        A problem plain llama.cpp has too belongs upstream, at https://github.com/ggml-org/llama.cpp/issues.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind
+      options:
+        - A fault in one of this fork's pieces
+        - An idea or a technique
+        - A question
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, or what you propose
+      description: For a fault, the branch or commit, the model, the full command line, and what you saw against what you expected.
+    validations:
+      required: true
