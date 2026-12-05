@@ -3262,6 +3262,13 @@ ggml_tensor * llm_graph_context::build_attn_mha(
         ggml_flash_attn_ext_set_n_kv_max(cur, static_cast<int32_t>(n_kv_max));
         ggml_prec_set_acc(cur, GGML_PREC_F32);
 
+        if (!cparams.offload_kqv && n_tokens == 1) {
+            // qsa-cpu: the cache is in host memory, so a written token attends where the cache lies: copying every
+            // layer's whole K and V to the device costs more than reading the kept cells in place; a prompt's batch
+            // still runs on the device, one copy serving all its tokens
+            ggml_backend_sched_set_tensor_backend(sched, cur, backend_cpu);
+        }
+
         if (v_mla) {
 #if 0
             // v_mla can be applied as a matrix-vector multiplication with broadcasting across dimension 3 == n_tokens.
