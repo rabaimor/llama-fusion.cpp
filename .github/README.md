@@ -1,5 +1,7 @@
 # llama-fusion.cpp
 
+**An engine built for your model, instead of a model built for your engine.**
+
 A fork of [llama.cpp](https://github.com/ggml-org/llama.cpp) that fuses techniques not yet in mainline into one engine: looped models, machines pooled over the network, pipelined speculation, and attention on the CPU for long contexts.
 It is built around specific models and setups, to get the most out of each one.
 A piece general enough for every llama.cpp user is offered upstream as a pull request once it passes its checks; a trick that pays off only for one model or one kind of setup stays here.
@@ -12,7 +14,7 @@ Building, running and everything else that README covers work the same here.
 
 - `main` is llama.cpp [b12980](https://github.com/ggml-org/llama.cpp/releases/tag/b12980), commit `a4e5552`, with nothing changed but this README.
 - `wip/cpu-attention` holds the first piece, the first part of section 2; its accuracy check against plain llama.cpp is running.
-- A port of a trained loop for Qwen4 is written and clean under the compiler's syntax check, but not yet built or run; it gets a branch of its own once its credits are in place.
+- `wip/qwen4-loop`, on top of it, holds a port of a trained loop for Qwen4: clean under the compiler's syntax check, not yet built or run.
 
 ## 2. The road
 
@@ -25,7 +27,7 @@ Building, running and everything else that README covers work the same here.
 
 ### Looped models
 
-- Running a block of a model's middle layers more than once per token, as the loop adapters trained for Qwen4 do.
+- Running a block of a model's middle layers more than once per token, as the loop adapters trained for Qwen4 do; the first port is on `wip/qwen4-loop`.
 - A mode where every pass shares one KV cache, so the cache stays the size of one pass's at any number of passes.
 - In a pool of machines, a fast machine that would wait on a slower one loops for quality instead.
 
@@ -51,9 +53,13 @@ None yet: no number goes here without its record.
 ## 5. Credits
 
 - [llama.cpp](https://github.com/ggml-org/llama.cpp) and [ggml](https://github.com/ggml-org/ggml), by Georgi Gerganov and the ggml authors: everything here is built on them.
+- Shokou1's [loop patch for llama.cpp](https://huggingface.co/Shokou1/Looped-Qwen4-35B-A3B-2x-q4), MIT: the loop's schedule of passes extends it.
+- Jason Titus's [loop math](https://github.com/jasontitus/loopedqwen-next), MIT: the loop's entry and mixers follow it.
+- sliderforthewin's [Looped-Qwen4-35B-A3B](https://huggingface.co/sliderforthewin/Looped-Qwen4-35B-A3B), MIT: the trained adapter the loop's converter reads, which stays on Hugging Face.
 - [PipeInfer](https://arxiv.org/abs/2407.11798), by Branden Butler, Sixing Yu, Arya Mazaheri and Ali Jannesari.
 - A piece that builds on someone else's work credits it in its own commit and here, with its license, when it lands.
 
 ## 6. License
 
 MIT, as llama.cpp's own: [LICENSE](../LICENSE).
+Code taken from others keeps its own notice, in `licenses/` on the branch that carries it.
