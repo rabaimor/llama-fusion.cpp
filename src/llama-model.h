@@ -814,6 +814,8 @@ struct llama_rope_params {
     ggml_tensor * k_norm  = nullptr; // K norm weight applied after RoPE, a K-shift has to undo it
 };
 
+struct qwen4_loop_adapter; // models/qwen4exp-loop.h
+
 struct llama_model {
     llm_type type = LLM_TYPE_UNKNOWN;
     llm_arch arch = LLM_ARCH_UNKNOWN;
@@ -822,6 +824,12 @@ struct llama_model {
 
     llama_hparams hparams = {};
     llama_vocab   vocab;
+
+    // Qwen4 loop (models/qwen4exp-loop.h): the layer slots in the order the graph runs them, the
+    // original layer each step runs, and the trained adapter, when one is loaded
+    std::vector<int32_t> qwen4_loop_schedule;
+    std::vector<int32_t> qwen4_loop_origin;
+    std::shared_ptr<qwen4_loop_adapter> qwen4_loop;
 
     // per-tensor activation precision policy
     llama_prec_policy prec_policy;
@@ -1036,6 +1044,7 @@ struct llama_model {
     void print_info() const;
 
     ggml_backend_dev_t dev_layer(int il) const;
+    void configure_qwen4_loop(bool load_mtp, bool load_data);
     ggml_backend_dev_t dev_output() const;
 
     ggml_backend_buffer_type_t select_buft(int il) const;

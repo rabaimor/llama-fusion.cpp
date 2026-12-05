@@ -21,6 +21,7 @@
 
 #include "llama.h"
 #include "models/models.h"
+#include "models/qwen4exp-loop.h"
 
 #include "ggml.h"
 #include "ggml-cpp.h"
@@ -2136,6 +2137,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     }
 
     if (ml.no_alloc) {
+        configure_qwen4_loop(ml.load_mtp, false);
         return true;
     }
 
@@ -2165,6 +2167,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     }
 
     load_tensors_hadamard();
+    configure_qwen4_loop(ml.load_mtp, true);
 
     return true;
 }
@@ -2863,6 +2866,237 @@ void llama_model::print_info() const {
 
 ggml_backend_dev_t llama_model::dev_layer(int il) const {
     return pimpl->dev_layer.at(il).dev;
+}
+
+// Looped Qwen4 (models/qwen4exp-loop.h), set by environment so the patch stays small:
+//   QWEN4_LOOP_PASSES   the core's runs a token, 2 to 8; unset or 1, the stock model
+//   QWEN4_LOOP_ADAPTER  a GGUF from qwen4-loop-gguf.py: the core's range, the trained entry and
+//                       cross-pass mixers, and the pass count their gates were trained for; without
+//                       one, the core runs again with nothing between passes, as in Shokou1's patch,
+//                       over QWEN4_LOOP_RANGE, "20-23" by default
+//   QWEN4_LOOP_KV       "own", the default: each pass keeps its own attention and indexer cache, as
+//                       the adapter was trained; "shared": the core's attention layers keep one cache
+//                       for every pass, the last pass's write kept; the
+//                       DeltaNet layers keep a state of their own each pass either way
+static std::shared_ptr<qwen4_loop_adapter> qwen4_loop_load(const llama_model & model, const char * path, bool load_data) {
+    ggml_context * ctx_meta = nullptr;
+    gguf_init_params params = {
+        /* .no_alloc = */ true,
+        /* .ctx      = */ &ctx_meta,
+    };
+    gguf_context_ptr gctx { gguf_init_from_file(path, params) };
+    if (!gctx) {
+        throw std::runtime_error(format("Qwen4 loop: cannot read the adapter %s", path));
+    }
+    ggml_context_ptr meta { ctx_meta };
+    const gguf_context * g = gctx.get();
+
+    auto key = [&](const char * name, gguf_type type) -> int64_t {
+        const int64_t id = gguf_find_key(g, name);
+        if (id < 0 || gguf_get_kv_type(g, id) != type) {
+            throw std::runtime_error(format("Qwen4 loop: the adapter has no %s of the right type", name));
+        }
+        return id;
+    };
+
+    if (gguf_get_val_u32(g, key("qwen4_loop.version", GGUF_TYPE_UINT32)) != 1) {
+        throw std::runtime_error("Qwen4 loop: the adapter's format version is not 1; convert it again");
+    }
+
+    auto L = std::make_shared<qwen4_loop_adapter>();
+    L->passes          = (int32_t) gguf_get_val_u32(g, key("qwen4_loop.num_passes", GGUF_TYPE_UINT32));
+    L->core_start      = (int32_t) gguf_get_val_u32(g, key("qwen4_loop.core_start", GGUF_TYPE_UINT32));
+    L->core_end        = (int32_t) gguf_get_val_u32(g, key("qwen4_loop.core_end",   GGUF_TYPE_UINT32));
+    L->delta_rms_match = gguf_get_val_bool(g, key("qwen4_loop.delta_rms_match", GGUF_TYPE_BOOL));
+    L->eps             = gguf_get_val_f32(g, key("qwen4_loop.eps", GGUF_TYPE_FLOAT32));
+    if (L->passes < 2 || L->core_start < 0 || L->core_end <= L->core_start) {
+        throw std::runtime_error("Qwen4 loop: the adapter's passes or core are not valid");
+    }
+
+    const int64_t mid = key("qwen4_loop.mixer_layers", GGUF_TYPE_ARRAY);
+    if (gguf_get_arr_type(g, mid) != GGUF_TYPE_UINT32) {
+        throw std::runtime_error("Qwen4 loop: the adapter's mixer layers are not u32");
+    }
+    const uint32_t * mixer_layers = (const uint32_t *) gguf_get_arr_data(g, mid);
+    for (size_t i = 0; i < gguf_get_arr_n(g, mid); ++i) {
+        qwen4_loop_mixer m;
+        m.layer = (int32_t) mixer_layers[i];
+        if (m.layer <= L->core_start || m.layer >= L->core_end) {
+            throw std::runtime_error("Qwen4 loop: a mixer layer lies outside the core");
+        }
+        L->mixers.push_back(m);
+    }
+
+    // the tensors, in a context of their own
+    const int64_t n_tensors = gguf_get_n_tensors(g);
+    ggml_init_params ip = {
+        /* .mem_size   = */ (size_t) (n_tensors + 1) * ggml_tensor_overhead(),
+        /* .mem_buffer = */ nullptr,
+        /* .no_alloc   = */ true,
+    };
+    L->ctx.reset(ggml_init(ip));
+    for (ggml_tensor * t = ggml_get_first_tensor(ctx_meta); t != nullptr; t = ggml_get_next_tensor(ctx_meta, t)) {
+        ggml_set_name(ggml_dup_tensor(L->ctx.get(), t), t->name);
+    }
+    qwen4_loop_bind(*L, L->ctx.get(), model.hparams.n_embd, model.hparams.dsv4_hc_mult);
+
+    // on the core's device, beside the weights of the layers the mixers sit between
+    ggml_backend_buffer_type_t buft = ggml_backend_dev_buffer_type(model.dev_layer(L->core_start));
+    if (!load_data) {
+        // as llama_model_base::load_tensors does for its weights: a dummy buffer, so the scheduler won't allocate them
+        L->buf.reset(ggml_backend_buft_alloc_buffer(buft, 0));
+        for (ggml_tensor * t = ggml_get_first_tensor(L->ctx.get()); t != nullptr; t = ggml_get_next_tensor(L->ctx.get(), t)) {
+            t->buffer = L->buf.get();
+        }
+        return L;
+    }
+    L->buf.reset(ggml_backend_alloc_ctx_tensors_from_buft(L->ctx.get(), buft));
+    if (!L->buf) {
+        throw std::runtime_error("Qwen4 loop: cannot allocate the adapter's buffer");
+    }
+
+    llama_file file(path, "rb");
+    std::vector<uint8_t> data;
+    for (ggml_tensor * t = ggml_get_first_tensor(L->ctx.get()); t != nullptr; t = ggml_get_next_tensor(L->ctx.get(), t)) {
+        const size_t offs = gguf_get_data_offset(g) + gguf_get_tensor_offset(g, gguf_find_tensor(g, t->name));
+        const size_t size = ggml_nbytes(t);
+        if (offs + size < offs || offs + size > file.size()) {
+            throw std::runtime_error(format("Qwen4 loop: the adapter's tensor %s lies outside its file", t->name));
+        }
+        data.resize(size);
+        file.seek(offs, SEEK_SET);
+        file.read_raw(data.data(), size);
+        ggml_backend_tensor_set(t, data.data(), 0, size);
+    }
+    LLAMA_LOG_INFO("Qwen4 loop: adapter %s, %lld tensors, %.2f MiB on %s\n", path, (long long) n_tensors,
+            ggml_backend_buffer_get_size(L->buf.get()) / 1024.0 / 1024.0, ggml_backend_buffer_name(L->buf.get()));
+    return L;
+}
+
+void llama_model::configure_qwen4_loop(bool load_mtp, bool load_data) {
+    const char * passes_arg = std::getenv("QWEN4_LOOP_PASSES");
+    if (!passes_arg || std::string(passes_arg) == "1") {
+        return;
+    }
+    char * tail = nullptr;
+    const long passes = std::strtol(passes_arg, &tail, 10);
+    if (tail == passes_arg || *tail != '\0' || passes < 2 || passes > 8) {
+        throw std::runtime_error("QWEN4_LOOP_PASSES must be 1 to 8");
+    }
+
+    const int32_t original_layers = hparams.n_layer();
+
+    // A standalone NextN sidecar has no trunk tensors. Its graph and cache
+    // keep the original layer indices even when the target has extra steps.
+    if (arch == LLM_ARCH_QWEN4EXP && load_mtp && hparams.n_layer_nextn == 1 &&
+            !layers.empty() && !layers.front().hc_attn_norm && layers.back().nextn.eh_proj) {
+        LLAMA_LOG_INFO("Qwen4 loop: standalone MTP head uses the original draft graph\n");
+        return;
+    }
+
+    if (arch != LLM_ARCH_QWEN4EXP || original_layers != 40 || hparams.n_layer_nextn > 1 ||
+            (load_mtp && hparams.n_layer_nextn > 0)) {
+        throw std::runtime_error("Qwen4 loop requires a 40-layer trunk; use a separate MTP sidecar for drafting");
+    }
+
+    const char * kv_arg = std::getenv("QWEN4_LOOP_KV");
+    const std::string kv_mode = kv_arg ? kv_arg : "own";
+    if (kv_mode != "own" && kv_mode != "shared") {
+        throw std::runtime_error("QWEN4_LOOP_KV must be own or shared");
+    }
+    const bool kv_shared = kv_mode == "shared";
+
+    int32_t first = 20;
+    int32_t end   = 24;
+    const char * adapter_path = std::getenv("QWEN4_LOOP_ADAPTER");
+    if (adapter_path && *adapter_path) {
+        qwen4_loop = qwen4_loop_load(*this, adapter_path, load_data);
+        if (qwen4_loop->passes != passes) {
+            throw std::runtime_error(format("Qwen4 loop: the adapter's gates were trained for %d passes, QWEN4_LOOP_PASSES is %ld",
+                    qwen4_loop->passes, passes));
+        }
+        first = qwen4_loop->core_start;
+        end   = qwen4_loop->core_end;
+    } else if (const char * range = std::getenv("QWEN4_LOOP_RANGE")) {
+        int a = -1;
+        int b = -1;
+        if (std::sscanf(range, "%d-%d", &a, &b) != 2) {
+            throw std::runtime_error("QWEN4_LOOP_RANGE must be first-last, such as 12-27");
+        }
+        first = a;
+        end   = b + 1;
+    }
+    if (first < 0 || end <= first || end > original_layers) {
+        throw std::runtime_error("Qwen4 loop: the core must lie inside the trunk");
+    }
+    for (int32_t il = first; il < end; ++il) {
+        if (hparams.is_ple(il) || hparams.kv_source_impl[il] != static_cast<uint32_t>(il)) {
+            throw std::runtime_error("Qwen4 loop layers must have independent cache addresses and no PLE input");
+        }
+    }
+
+    // The loader already skipped the optional MTP tensors. Reserve the virtual
+    // layer addresses immediately after the trunk for the repeated blocks.
+    if (hparams.n_layer_nextn > 0) {
+        layers.resize(original_layers);
+        pimpl->dev_layer.resize(original_layers);
+        hparams.n_layer_nextn = 0;
+        LLAMA_LOG_INFO("Qwen4 loop: embedded MTP block skipped\n");
+    }
+
+    const int32_t width = end - first;
+    const int32_t steps = original_layers + (int32_t) (passes - 1) * width;
+    if (steps > LLAMA_MAX_LAYERS) {
+        throw std::runtime_error("Qwen4 loop: too many layer steps");
+    }
+
+    // layers[src] below must not move while the vector grows
+    layers.reserve(steps);
+    pimpl->dev_layer.reserve(steps);
+    qwen4_loop_schedule.clear();
+    qwen4_loop_origin.clear();
+
+    for (int32_t il = 0; il < end; ++il) {
+        qwen4_loop_schedule.push_back(il);
+        qwen4_loop_origin.push_back(il);
+    }
+    for (long pass = 1; pass < passes; ++pass) {
+        for (int32_t src = first; src < end; ++src) {
+            qwen4_loop_origin.push_back(src);
+            if (kv_shared && !hparams.is_recr(src)) {
+                // the same layer slot again: its cache cells are written over, the last pass's write kept
+                qwen4_loop_schedule.push_back(src);
+                continue;
+            }
+            const int32_t dst = static_cast<int32_t>(layers.size());
+            // llama_layer stores pointers to tensors that already reside in the model buffers.
+            layers.push_back(layers[src]);
+            pimpl->dev_layer.push_back(pimpl->dev_layer[src]);
+            hparams.kv_source_impl[dst] = dst;
+            hparams.n_head_arr[dst] = hparams.n_head_arr[src];
+            hparams.n_head_kv_arr[dst] = hparams.n_head_kv_arr[src];
+            hparams.n_ff_arr[dst] = hparams.n_ff_arr[src];
+            hparams.n_ff_exp_arr[dst] = hparams.n_ff_exp_arr[src];
+            hparams.n_expert_used_arr[dst] = hparams.n_expert_used_arr[src];
+            hparams.rope_pattern[dst] = hparams.rope_pattern[src];
+            hparams.is_swa_impl[dst] = hparams.is_swa_impl[src];
+            hparams.is_recr_impl[dst] = hparams.is_recr_impl[src];
+            hparams.is_indexer_full_impl[dst] = hparams.is_indexer_full_impl[src];
+            hparams.dsv4_compress_ratios[dst] = hparams.dsv4_compress_ratios[src];
+            hparams.swiglu_clamp_exp[dst] = hparams.swiglu_clamp_exp[src];
+            hparams.swiglu_clamp_shexp[dst] = hparams.swiglu_clamp_shexp[src];
+            hparams.swiglu_clamp[dst] = hparams.swiglu_clamp[src];
+            qwen4_loop_schedule.push_back(dst);
+        }
+    }
+    for (int32_t il = end; il < original_layers; ++il) {
+        qwen4_loop_schedule.push_back(il);
+        qwen4_loop_origin.push_back(il);
+    }
+    hparams.n_layer_all = static_cast<uint32_t>(layers.size());
+    LLAMA_LOG_INFO("Qwen4 loop: %ld passes over layers %d..%d, %d graph steps, %d layer slots, %s caches, %s\n",
+            passes, first, end - 1, (int) qwen4_loop_schedule.size(), (int) layers.size(),
+            kv_shared ? "shared" : "own", qwen4_loop ? "the trained adapter" : "no adapter");
 }
 
 ggml_backend_dev_t llama_model::dev_output() const {

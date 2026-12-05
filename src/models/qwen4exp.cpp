@@ -1,4 +1,5 @@
 #include "models.h"
+#include "qwen4exp-loop.h"
 #include "llama-impl.h"
 #include "llama-memory-hybrid-idx.h"
 #include "llama-memory-recurrent.h"
@@ -504,7 +505,37 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
     // make sure hc_init is in the same graph split as the first layer (-sm tensor)
     ggml_build_forward_expand(gf, res_hc);
 
-    for (int il = 0; il < n_layer; ++il) {
+    // Qwen4 loop (qwen4exp-loop.h): the steps run layer slots in the schedule's order, each step the
+    // original layer origin[step]; with an adapter, a workspace entry starts every pass of the core
+    // after the first, and the cross-pass mixers run inside it
+    const std::vector<int32_t> & loop_sched  = model.qwen4_loop_schedule;
+    const std::vector<int32_t> & loop_origin = model.qwen4_loop_origin;
+    const qwen4_loop_adapter * loop = model.qwen4_loop.get();
+    const int n_steps = loop_sched.empty() ? (int) n_layer : (int) loop_sched.size();
+
+    ggml_tensor * loop_anchor = nullptr; // the residual entering the core on pass 0
+    ggml_tensor * loop_exit   = nullptr; // the residual leaving the core on the latest pass
+    int loop_pass = 0;
+
+    for (int step = 0; step < n_steps; ++step) {
+        const int il  = loop_sched.empty() ? step : loop_sched[step];
+        const int src = loop_sched.empty() ? step : loop_origin[step];
+
+        if (loop && src == loop->core_start) {
+            if (loop_pass == 0) {
+                loop_anchor = res_hc;
+            } else {
+                res_hc = qwen4_loop_entry(ctx0, *loop, loop_anchor, loop_exit, loop_pass);
+                cb(res_hc, "loop_entry", il);
+            }
+        }
+        if (loop && loop_pass > 0) {
+            if (const qwen4_loop_mixer * mix = loop->mixer_before(src)) {
+                res_hc = qwen4_loop_mix(ctx0, *loop, *mix, res_hc, loop_exit, loop_pass);
+                cb(res_hc, "loop_mix", il);
+            }
+        }
+
         if ((size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il]) {
             res->t_layer_inp[il] = hc_stream_mean(ctx0, res_hc);
             cb(res->t_layer_inp[il], "layer_inp", il);
@@ -532,7 +563,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
             cur = build_layer_attn(inp->get_attn(), mctx_hyb, inp_kpool, cur, inp_pos, il);
         }
 
-        if (il == n_layer - 1 && crop_before_nextn(inp_out_ids)) {
+        if (step == n_steps - 1 && crop_before_nextn(inp_out_ids)) {
             // everything below is per token, so drop the rows that produce no output
             cur = ggml_get_rows(ctx0, cur, inp_out_ids);
             attn_mix.inject = ggml_get_rows(ctx0, attn_mix.inject, inp_out_ids);
@@ -560,6 +591,11 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
 
         // "l_last" is the layer output name that build_cvec and imatrix look for
         cb(res_hc, "l_last", il);
+
+        if (loop && src == loop->core_end - 1) {
+            loop_exit = res_hc;
+            ++loop_pass;
+        }
     }
 
     // the MTP head reads the hc-wide residual, before the final mixer
