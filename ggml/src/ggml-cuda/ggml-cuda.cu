@@ -195,6 +195,13 @@ static int ggml_cuda_op_offload_min_batch() {
     return min_batch;
 }
 
+// GGML_OP_OFFLOAD_MOE_AWARE=1: an expert matmul counts only the tokens each expert gets on average, so its weights
+// are copied to the device only when every expert they hold serves enough tokens to repay the copy
+static bool ggml_cuda_op_offload_moe_aware() {
+    static const bool enabled = ggml_cuda_env_flag("GGML_OP_OFFLOAD_MOE_AWARE");
+    return enabled;
+}
+
 static cudaError_t ggml_cuda_device_malloc(void ** ptr, size_t size, int device) {
     ggml_cuda_set_device(device);
     cudaError_t err;
@@ -4703,6 +4710,14 @@ static int64_t get_op_batch_size(const ggml_tensor * op) {
         case GGML_OP_MUL_MAT:
             return op->ne[1];
         case GGML_OP_MUL_MAT_ID:
+            if (ggml_cuda_op_offload_moe_aware()) {
+                // tokens x experts used per token / experts held: the average batch one expert's weights see
+                // (after ik_llama.cpp's offload rule for MoE)
+                const int64_t n_expert      = op->src[0]->ne[2];
+                const int64_t n_expert_used = op->src[2]->ne[0];
+                return n_expert > 0 ? op->ne[2] * n_expert_used / n_expert : op->ne[2];
+            }
+            return op->ne[2];
         case GGML_OP_ROPE:
         case GGML_OP_ROPE_BACK:
             return op->ne[2];
